@@ -235,12 +235,24 @@ $('ttUpload').onchange=safe(async e=>{let input=e.target,f=input.files[0];if(!f)
 $('backup').onclick=safe(()=>download(new Blob([JSON.stringify(db,null,2)],{type:'application/json'}),'Sandaran_Jadual_BARSA_'+new Date().toISOString().slice(0,10)+'.json'));
 $('restore').onchange=safe(async e=>{let f=e.target.files[0];if(!f)return;let v=JSON.parse(await f.text());if(v.schema!==1||!v.groups||!v.quotas||!v.times||!Array.isArray(v.history)||!v.availability||!v.timetables||!Array.isArray(v.submissions)||!roles.every(r=>Number.isInteger(v.quotas[r.id])&&v.quotas[r.id]>=0&&v.quotas[r.id]<=50)||!Object.values(v.groups).every(ns=>Array.isArray(ns)&&ns.every(n=>typeof n==='string'))||!['normal','friday'].every(t=>Object.keys(DEFAULT_TIMES[t]).every(p=>Array.isArray(v.times[t]?.[p])&&v.times[t][p].length===2&&v.times[t][p].every(x=>/^\d\d:\d\d$/.test(x)))))throw Error('Fail sandaran tidak sah.');if(!confirm('Pulihkan sandaran ini? Data semasa pelayar akan digantikan. Eksport sandaran semasa dahulu jika perlu.'))return;v.history=db.history;v.submissions=db.submissions;db=v;await save();invalidate();init();auditCapacity();say('Tetapan sandaran dipulihkan. Sejarah bersama Google Sheets dikekalkan.');e.target.value=''});
 $('history').onclick=e=>{let id=e.target.dataset.open;if(!id)return;current=clone(db.history.find(h=>h.id===id));$('group').value=current.group;$('date').value=current.date;refreshMembers();current=clone(db.history.find(h=>h.id===id));$('chief').value=current.chief;renderResult()};
-for(let b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{activeTab=b.dataset.tab;document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b));$('leader').hidden=activeTab!=='leader';$('admin').hidden=activeTab!=='admin';$('home').hidden=activeTab!=='home';$('dailyReports').hidden=activeTab!=='dailyReports';window.BarsaReports?.show(activeTab)};
+for(let b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
+ const tab=b.dataset.tab;
+ if(tab==='leader'||tab==='admin'){
+  if(!authToken || (tab==='admin'&&authRole!=='admin')){
+   $('loginRole').value=tab==='admin'?'admin':'leader';
+   $('loginRole').dispatchEvent(new Event('change'));
+   $('loginPane').hidden=false;
+   $('loginCode').focus();
+   return;
+  }
+ }
+ $('loginPane').hidden=true;
+ activeTab=tab;document.querySelectorAll('[data-tab]').forEach(x=>x.classList.toggle('active',x===b));$('leader').hidden=activeTab!=='leader';$('admin').hidden=activeTab!=='admin';$('home').hidden=activeTab!=='home';$('dailyReports').hidden=activeTab!=='dailyReports';window.BarsaReports?.show(activeTab)};
 let today=new Date();while(today.getDay()===0||today.getDay()===6)today.setDate(today.getDate()+1);let offset=today.getTimezoneOffset();$('date').value=new Date(today.getTime()-offset*60000).toISOString().slice(0,10);/* Data dimuat selepas log masuk. */
 window.BARSA={roles,validate,solvePhase,sex,weekOf,dayOf,generate,get db(){return db},get current(){return current},inference};
 
-$('loginBtn').onclick=async()=>{if(!window.BarsaBridge.isReady)window.BarsaBridge.connectPopup();let btn=$('loginBtn');btn.disabled=true;$('loginError').textContent='';try{let r=await rpc('login',$('loginRole').value,$('loginCode').value);authToken=r.token;authRole=r.role;saveFailed=false;await refreshCloud();init();auditCapacity();$('loginPane').hidden=true;$('appMain').hidden=false;$('loginCode').value='';document.querySelector('[data-tab="admin"]').hidden=authRole!=='admin';document.querySelector('[data-tab="home"]').click();window.BarsaReports?.refresh();cloudStatus('✓ Bersambung ke Google Sheets');}catch(e){$('loginError').textContent=e.message;}finally{btn.disabled=false;}};
-$('refreshCloudBtn').onclick=safe(async()=>{await refreshCloud();init();auditCapacity();say('Data terkini dimuat daripada Google Sheets. Pilih petugas kabin dan tunggu akhir semula.');});
+$('loginBtn').onclick=async()=>{if(!window.BarsaBridge.isReady)window.BarsaBridge.connectPopup();let btn=$('loginBtn');btn.disabled=true;$('loginError').textContent='';try{let r=await rpc('login',$('loginRole').value,$('loginCode').value);saveFailed=false;const stateResult=checkedStateResponse(await rpc('loadState',r.token));db=stateResult.state;db.aliases??={};serverRevision=stateResult.revision;authToken=r.token;authRole=r.role;init();auditCapacity();$('loginPane').hidden=true;$('appMain').hidden=false;$('loginCode').value='';document.querySelector('[data-tab="admin"]').hidden=authRole!=='admin';$('logoutBtn').hidden=false;document.querySelector('[data-tab="'+authRole+'"]').click();window.BarsaReports?.refresh();cloudStatus('✓ Bersambung ke Google Sheets');}catch(e){$('loginError').textContent=e.message;}finally{btn.disabled=false;}};
+$('refreshCloudBtn').onclick=safe(async()=>{if(!authToken)return window.BarsaReports.refresh();await refreshCloud();init();auditCapacity();await window.BarsaReports.refresh();say('Data terkini dimuat daripada Google Sheets. Pilih petugas kabin dan tunggu akhir semula.');});
 async function logoutUser(){
  const btn=$('logoutBtn');if(btn.disabled)return;btn.disabled=true;btn.textContent='Sedang log keluar…';const token=authToken;
  try{
@@ -251,7 +263,15 @@ async function logoutUser(){
  $('loginCode').value='';$('loginError').textContent='';$('result').hidden=true;$('notice').hidden=true;$('appMain').hidden=true;$('loginPane').hidden=false;
  btn.disabled=false;btn.textContent='Log keluar';
  // Reload also discards callbacks from any request left pending on the old session.
- try{location.reload();}catch(e){$('loginPane').scrollIntoView({block:'start'});}
+ document.querySelector('[data-tab="admin"]').hidden=false;
+ $('logoutBtn').hidden=true;
+ $('appMain').hidden=false;
+ $('dailyReportForm').reset();
+ window.BarsaReports.resetGuest();
+ try{location.reload();}catch{}
+ document.querySelector('[data-tab="home"]').click();
+ cloudStatus('Homepage dan laporan tanpa kata laluan');
+ window.BarsaReports.refresh();
  }
 }
 $('logoutBtn').onclick=logoutUser;
