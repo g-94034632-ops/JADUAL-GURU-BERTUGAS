@@ -15,9 +15,18 @@ function status(s){if(reportFor(s))return 'Dihantar';return s.date<todayMY()?'Be
 function setMsg(message,error){var el=$r('dailyReportMessage');if(el){el.className='notice '+(error?'bad':'info');el.textContent=message;el.hidden=!message;}}
 function banner(message,error){var el=$r('homeMessage');el.className='notice '+(error?'bad':'info');el.textContent=message;el.hidden=!message;}
 async function refresh(){
- if(typeof authToken==='undefined'||!authToken)return;
- try{var response=await rpc('listDailyReports',authToken);reports=Array.isArray(response)?response:Array.isArray(response.reports)?response.reports:[];loaded=true;serverSupported=true;setMsg('',false);banner('',false);}
- catch(e){loaded=false;serverSupported=false;reports=[];var msg='Modul laporan belum tersedia pada Apps Script. Admin perlu menambah fungsi listDailyReports dan saveDailyReport dalam backend sebelum laporan boleh disimpan atau status penghantaran disahkan. ('+e.message+')';setMsg(msg,true);banner(msg,true);}
+ const token=authToken;
+ if(!token){banner('Memuatkan jadual dan status laporan…',false);}
+ try{var response=await rpc('listDailyReports',token);
+ if(token!==authToken)return;
+ if(!token){
+  if(!Array.isArray(response.schedules))throw Error('Sila kemas kini Code.gs.');
+  db.history=response.schedules;
+  db.groups=Object.fromEntries(db.history.map(s=>[s.group,[]]));
+  fillOptions();autofill();
+ }
+ reports=Array.isArray(response)?response:Array.isArray(response.reports)?response.reports:[];loaded=true;serverSupported=true;setMsg('',false);banner('',false);}
+ catch(e){if(token!==authToken)return;loaded=false;serverSupported=false;reports=[];var msg='Status belum dapat dimuatkan. Semak sambungan Google dan tekan Segarkan status. ('+e.message+')';setMsg(msg,true);banner(msg,true);}
  renderHome();renderList();
 }
 function renderHome(){
@@ -32,7 +41,7 @@ function renderHome(){
  var list=relevant.filter(function(s){return !filter||(loaded&&status(s)===filter);});
  $r('homeReportRows').innerHTML=list.map(function(s){
  var st=loaded?status(s):'Belum disahkan';
- return '<tr><td>'+E(weekday(s.date))+'<br><strong>'+E(s.date)+'</strong></td><td>'+E(s.chief||'—')+'</td><td>Kumpulan '+E(s.group)+'</td><td><span class="daily-pill '+(st==='Dihantar'?'ok':st==='Belum dihantar'?'warn':'')+'">'+E(st)+'</span></td><td><button class="small" data-home-edit="'+E(s.date)+'" data-home-group="'+E(s.group)+'" '+(!serverSupported?'disabled':'')+'>'+(st==='Dihantar'?'Lihat / Kemas kini':'Isi laporan')+'</button></td></tr>';
+ return '<tr><td>'+E(weekday(s.date))+'<br><strong>'+E(s.date)+'</strong></td><td>'+E(s.chief||'—')+'</td><td>Kumpulan '+E(s.group)+'</td><td><span class="daily-pill '+(st==='Dihantar'?'ok':st==='Belum dihantar'?'warn':'')+'">'+E(st)+'</span></td><td><button class="small" data-home-edit="'+E(s.date)+'" data-home-group="'+E(s.group)+'" '+(!serverSupported||(!authToken&&st==='Dihantar')?'disabled':'')+'>'+(st==='Dihantar'?(authToken?'Lihat / Kemas kini':'Dihantar'):'Isi laporan')+'</button></td></tr>';
  }).join('')||'<tr><td colspan="5" class="muted">Tiada jadual yang disahkan untuk pilihan ini.</td></tr>';
 }
 function fillOptions(){
@@ -55,6 +64,8 @@ function open(date,group){
  document.querySelector('[data-tab="dailyReports"]').click();clearForm();$r('dailyDate').value=date;$r('dailyGroup').value=String(group);autofill();var existing=reports.find(function(r){return k(r.date,r.group)===k(date,group);});if(existing)loadForm(existing);$r('dailyReportForm').scrollIntoView({behavior:'smooth',block:'start'});
 }
 function renderList(){
+ $r('privateList').hidden=!authToken;
+ if(!authToken){$r('dailyReportRows').textContent='';return;}
  var month=$r('dailyListMonth').value||'',query=($r('dailySearch').value||'').toLowerCase();
  var filtered=reports.filter(function(r){return (!month||r.date.slice(0,7)===month)&&(!query||(r.chief+' '+r.reporter+' '+r.group+' '+r.date).toLowerCase().includes(query));}).sort(function(a,b){return b.date.localeCompare(a.date);});
  $r('dailyReportRows').innerHTML=filtered.map(function(r){return '<tr><td>'+E(r.date)+'</td><td>'+E(r.chief)+'</td><td>Kumpulan '+E(r.group)+'</td><td>'+E(r.reporter)+'</td><td><button type="button" data-report-edit="'+E(r.id||'')+'" data-date="'+E(r.date)+'" data-group="'+E(r.group)+'">Buka</button></td></tr>';}).join('')||'<tr><td colspan="5" class="muted">'+(loaded?'Tiada laporan direkodkan.':'Belum dapat memuatkan laporan daripada pelayan.')+'</td></tr>';
@@ -67,7 +78,8 @@ async function save(ev){
  fields.forEach(function(f){rec[f]=$r('daily_'+f).value.trim();});
  if(!rec.reporter)throw Error('Sila isi nama guru pelapor.');
  if(!rec.canteenClean||!rec.foodQuality||!rec.toiletQuality||!rec.cheerSafety||!rec.disciplineLevel)throw Error('Sila lengkapkan semua tahap penilaian.');
- var btn=$r('saveDailyBtn');btn.disabled=true;try{await rpc('saveDailyReport',authToken,rec);await refresh();var found=reports.find(function(r){return k(r.date,r.group)===k(date,group);});if(found)$r('dailyId').value=found.id||'';setMsg('✓ Laporan berjaya dihantar dan disimpan dalam storan pelayan.',false);}finally{btn.disabled=false;}
+ if(!authToken&&reportFor(s))throw Error('Laporan sudah dihantar. Hubungi Ketua Kumpulan atau ADMIN untuk pembetulan.');
+ var btn=$r('saveDailyBtn');btn.disabled=true;try{const token=authToken;await rpc('saveDailyReport',token,rec);if(token!==authToken)return;if(!token)clearForm();await refresh();if(token!==authToken)return;var found=reports.find(function(r){return k(r.date,r.group)===k(date,group);});if(found)$r('dailyId').value=found.id||'';setMsg('✓ Laporan berjaya dihantar dan disimpan dalam storan pelayan.',false);}finally{btn.disabled=false;}
 }
 function init(){
  $r('homeMonth').value=todayMY().slice(0,7);$r('dailyListMonth').value=todayMY().slice(0,7);
@@ -78,8 +90,8 @@ function init(){
  $r('dailyGroup').addEventListener('change',autofill);$r('dailyDate').addEventListener('change',autofill);
  $r('newDailyReport').addEventListener('click',clearForm);
  $r('dailyReportForm').addEventListener('submit',function(e){save(e).catch(function(error){setMsg(error.message,true);});});
- clearForm();renderHome();renderList();
+ clearForm();renderHome();renderList();refresh();
 }
-window.BarsaReports={init:init,refresh:refresh,renderHome:renderHome,fillOptions:fillOptions,show:function(tab){if(tab==='home')renderHome();if(tab==='dailyReports'){fillOptions();renderList();}}};
+window.BarsaReports={resetGuest:function(){reports=[];loaded=false;clearForm();renderList();renderHome();},init:init,refresh:refresh,renderHome:renderHome,fillOptions:fillOptions,show:function(tab){if(tab==='home')renderHome();if(tab==='dailyReports'){fillOptions();renderList();}}};
 document.addEventListener('DOMContentLoaded',init);
 })();
