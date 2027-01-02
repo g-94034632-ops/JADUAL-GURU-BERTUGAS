@@ -64,7 +64,12 @@ function previousRole(name,id,date=$('date').value,group=$('group').value){retur
 function previousRoleUncached(name,id,date=$('date').value,group=$('group').value){if(['kabin','akhir','laporan'].includes(id))return false;return lastSchedule(date,group)?.assign[id]?.includes(name)||false}
 function minute(s){let [h,m]=s.split(':').map(Number);return h*60+m}
 function matchTT(name,tt=db.timetables){let key=Object.keys(tt).find(k=>norm(k)===norm(name))||db.aliases?.[norm(name)];if(key&&tt[key])return tt[key];let alias=knownNames[name];if(alias&&tt[alias])return tt[alias];let candidates=Object.keys(tt).filter(k=>canonical(k)===canonical(name));return candidates.length===1?tt[candidates[0]]:null}
-function inference(name,day,rest,tt=db.timetables){let t=matchTT(name,tt);if(!t||!Array.isArray(t.busy?.[day]))return '?';let time=db.times[day==='JUMAAT'?'friday':'normal']['Rehat '+rest];let a=minute(time[0]),b=minute(time[1]);return t.busy[day].some(([s,e])=>s<b&&e>a)?'busy':'free'}
+function restPlan_(times,day){
+ if(day==='JUMAAT')return times.friday;
+ if((day==='RABU'||day==='KHAMIS')&&times.wedThu)return times.wedThu;
+ return times.normal;
+}
+function inference(name,day,rest,tt=db.timetables){let t=matchTT(name,tt);if(!t||!Array.isArray(t.busy?.[day]))return '?';let time=restPlan_(db.times,day)['Rehat '+rest];let a=minute(time[0]),b=minute(time[1]);return t.busy[day].some(([s,e])=>s<b&&e>a)?'busy':'free'}
 function availability(name,day,rest){return generationValue('availability:'+JSON.stringify([name,day,rest]),()=>availabilityUncached(name,day,rest));}
 function availabilityUncached(name,day,rest){let v=db.availability[norm(name)]?.[day]?.[rest];return v&&v!=='?'?v:inference(name,day,rest)}
 function setAv(name,day,rest,value){let k=norm(name);db.availability[k]??={};db.availability[k][day]??={};db.availability[k][day][rest]=value}
@@ -111,18 +116,22 @@ function showDayHours(){
  const v=dutyHours($('date').value);
  box.hidden=!v;box.innerHTML=hoursSummary(v);
 }
+const restKeys={monTue:'normal',wedThu:'wedThu',fri:'friday'};
 function renderTimes(){
  $('timeSettings').innerHTML=Object.entries(dutyDays).map(([key,title])=>{
   const v=validHours(db.dutyHours?.[key])?db.dutyHours[key]:standardHours[key];
-  return '<fieldset class="hourset"><legend>'+title+'</legend>'+hourLabels.map((label,i)=>
-   '<div class="hourinputs"><b>'+label+'</b>'+['Datang','Balik'].map((action,j)=>
-    '<label>'+action+'<input type="time" aria-label="'+title+' '+label+' '+action+'" data-duty="'+key+'|'+(2*i+j)+'" value="'+v[2*i+j]+'"></label>').join('')+'</div>').join('')+'</fieldset>';
- }).join('')+'<h3>Waktu rehat</h3>'+['normal','friday'].map(t=>'<h4>'+(t==='normal'?'Isnin–Khamis':'Jumaat')+'</h4>'+['Rehat 1','Rehat 2'].map(p=>{
-  const [a,b]=db.times[t][p];
-  return '<label class="time-row">'+p+'<input type="time" data-time="'+t+'|'+p+'|0" value="'+a+'"><span>hingga</span><input type="time" data-time="'+t+'|'+p+'|1" value="'+b+'"></label>';
- }).join('')).join('');
+  const part=restKeys[key],recess=db.times[part]||db.times.normal;
+  const point=(i,label)=>'<label class="slot21"><span>'+label+'</span><input type="time" aria-label="'+title+' '+label+'" data-duty="'+key+'|'+i+'" value="'+v[i]+'"></label>';
+  const interval=(n,year)=>{
+   const phase='Rehat '+n;
+   return '<div class="slot21"><span>'+phase+'<small>'+year+'</small></span><div class="range21">'+[0,1].map(j=>'<input type="time" aria-label="'+title+' '+phase+(j?' tamat':' mula')+'" data-time="'+part+'|'+phase+'|'+j+'" value="'+esc(recess[phase][j])+'">').join('<small>hingga</small>')+'</div></div>';
+  };
+  return '<fieldset class="hourset"><legend>'+title+'</legend>'+
+   point(2,'Tunggu awal · Datang')+point(0,'Guru bertugas · Datang')+
+   interval(1,'Tahun 1')+interval(2,'Tahun 2 dan 3')+
+   point(1,'Guru bertugas · Balik')+point(3,'Tunggu akhir · Balik')+'</fieldset>';
+ }).join('');
 }
-
 function renderReview(){if(!$('reviewTable'))return;let a=db.groups[$('reviewGroup')?.value]||members();$('reviewGroup').innerHTML=Object.keys(db.groups).map(k=>`<option ${a===db.groups[k]?'selected':''} value="${esc(k)}">Kumpulan ${esc(k)}</option>`).join('');
  $('reviewTable').innerHTML='<thead><tr><th>Guru</th>'+DAYS.map(d=>`<th>${d}<br><small>Rehat 1 / Rehat 2</small></th>`).join('')+'</tr></thead><tbody>'+a.map(n=>`<tr><td>${esc(n)}${matchTT(n)?'':`<br><b class="danger">Tiada padanan jadual</b><select style="font-size:10px;max-width:190px;margin-top:6px" aria-label="Padankan jadual ${esc(n)}" data-match="${esc(n)}"><option value="">Pilih nama dalam PDF…</option>${Object.keys(db.timetables).sort().map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join('')}</select>`}</td>`+DAYS.map(d=>`<td><div class="avpair">`+[1,2].map(r=>{let v=availability(n,d,r),hint=inference(n,d,r);return `<select aria-label="${esc(n)} ${d} rehat ${r}" data-av="${esc(n)}|${d}|${r}" class="${v}"><option value="?" ${v==='?'?'selected':''}>? Semak</option><option value="free" ${v==='free'?'selected':''}>Lapang</option><option value="busy" ${v==='busy'?'selected':''}>Mengajar</option></select><small>PDF: ${hint==='free'?'lapang':hint==='busy'?'mengajar':'tiada data'}</small>`}).join('')+'</div></td>').join('')+'</tr>').join('')+'</tbody>';
 }
@@ -202,7 +211,7 @@ function numberedTeacher(c,n,phase){if(!['Waktu hadir','Rehat 1','Rehat 2','Wakt
 function getTime(c,phase){
  const idx=['Waktu hadir','Waktu balik','Waktu awal','Tunggu akhir'].indexOf(phase);
  if(idx>=0&&validHours(c.dutyHours))return (idx%2?'Balik ':'Datang ')+clock(c.dutyHours[idx]);
- let ts=c.times[dayOf(c.date)==='JUMAAT'?'friday':'normal'][phase];return ts?ts.join(' – '):'Selepas tugasan'}
+ let ts=restPlan_(c.times,dayOf(c.date))[phase];return ts?ts.join(' – '):'Selepas tugasan'}
 function renderRestExempt(c){if(c.mode==='manual'){$('restExempt').textContent='Info waktu rehat ialah panduan sahaja. Ketua bebas memilih guru. Buka Info Waktu Lapang Rehat Guru untuk rujukan.';return;}const ns=activeMembers(c.group),busy=ns.filter(n=>[1,2].every(r=>availability(n,dayOf(c.date),r)==='busy')),unknown=ns.filter(n=>[1,2].some(r=>availability(n,dayOf(c.date),r)==='?'));$('restExempt').innerHTML=(busy.length?'<strong>Dikecualikan daripada tugas rehat (mengajar kedua-dua waktu):</strong><br>'+busy.map(esc).join('<br>'):'Tiada guru yang mengajar pada kedua-dua waktu rehat.')+(unknown.length?'<br><strong>Jadual belum dikenal pasti — semak padanan nama:</strong><br>'+unknown.map(esc).join('<br>'):'');}
 function renderResult(){adaptRestQuotas(current);renderRestExempt(current);let opened=[...document.querySelectorAll('#scheduleBody details[open]')].map(x=>x.dataset.details);let c=current;const summaryBox=$('resultHours');if(summaryBox){summaryBox.innerHTML=hoursSummary(c.dutyHours);summaryBox.hidden=!validHours(c.dutyHours)}let leave=c.longLeaveNames||leaveNames(c.group);$('longLeaveNote').hidden=!leave.length;$('longLeaveNote').textContent='CUTI PANJANG: '+leave.join('; ');$('result').hidden=false;let old=lastSchedule(c.date,c.group);$('resultMeta').textContent=`${dayOf(c.date)}, ${c.date} • Kumpulan ${c.group} • Ketua: ${c.chief}`;$('rotationInfo').textContent=c.mode==='manual'?'Mod manual bebas: syarat automatik tidak digunakan. Satu guru satu tugas dalam setiap bahagian hadir, rehat dan balik.':old?'Giliran dibandingkan dengan jadual '+old.date+' (hari yang sama pada minggu bertugas terdahulu).':'Tiada sejarah hari ini untuk perbandingan. Sahkan jadual supaya giliran akan datang dapat dikawal.';
  $('scheduleBody').innerHTML=roles.map(r=>`<tr><td><span class="phase">${r.phase}</span><br><small>${getTime(c,r.phase)}</small></td><td><b>${r.label}</b><br><small>Diisi ${c.assign[r.id].length} guru · ${c.mode==='manual'?'mod manual bebas':(r.id==='r1dewan'?'minimum '+db.quotas.r1dewan+' · ':'')+'maksimum '+roleCapacity(c,r.id)}</small></td><td><div class="assigned">${c.assign[r.id].length?c.assign[r.id].map(n=>`<div>${esc(numberedTeacher(c,n,r.phase))}</div>`).join(''):'<span class="muted">Belum diisi / tidak diaktifkan</span>'}</div><details ${c.mode!=='manual'&&['kabin','akhir','laporan'].includes(r.id)?'hidden':''} data-details="${r.id}" ${opened.includes(r.id)?'open':''}><summary>Pilih / ubah guru</summary><div class="checks">${candidatesForRole(c,r).map(n=>`<label><input type="checkbox" data-pick="${r.id}" value="${esc(n)}" ${c.assign[r.id].includes(n)?'checked':''}>${esc(numberedTeacher(c,n,r.phase))}${!eligible(n,r,c)?'<em>Semak syarat</em>':''}</label>`).join('')}</div></details></td><td class="desc">${r.desc}</td></tr>`).join('');renderValidation();
@@ -468,7 +477,7 @@ $('saveTimes').onclick=safe(async()=>{
  const btn=$('saveTimes'),status=$('hourStatus')||$('notice');
  const show=(msg,bad=false)=>{status.hidden=false;status.textContent=msg;status.className='notice '+(bad?'bad':'good')};
  const times=clone(db.times),hours=clone(standardHours);
- let restChanged=false;
+ const changed=[];times.wedThu??=clone(times.normal);
  for(const x of document.querySelectorAll('[data-duty]')){
   const [key,i]=x.dataset.duty.split('|');hours[key][i]=x.value;
  }
@@ -477,18 +486,26 @@ $('saveTimes').onclick=safe(async()=>{
  }
  for(const x of document.querySelectorAll('[data-time]')){
   const [t,p,i]=x.dataset.time.split('|');
-  if(times[t][p][i]!==x.value)restChanged=true;
+  if(times[t][p][i]!==x.value)changed.push([t,p.slice(-1)]);
   times[t][p][i]=x.value;
  }
- for(const t of ['normal','friday'])for(const p of ['Rehat 1','Rehat 2']){
+ for(const t of ['normal','wedThu','friday'])for(const p of ['Rehat 1','Rehat 2']){
   const [a,b]=times[t][p];if(!a||!b||minute(a)>=minute(b)){show('Semak masa mula dan tamat '+p+'.',true);return}
  }
  const before={times:db.times,dutyHours:db.dutyHours,availability:db.availability};
- db.dutyHours=hours;db.times=times;if(restChanged)db.availability={};
+ const restChanged=changed.length>0;
+ db.dutyHours=hours;db.times=times;
+ if(restChanged){
+  db.availability=clone(db.availability);
+  const days={normal:['ISNIN','SELASA'],wedThu:['RABU','KHAMIS'],friday:['JUMAAT']};
+  for(const [t,n] of changed)for(const day of days[t])for(const record of Object.values(db.availability)){
+   if(record?.[day])delete record[day][n];
+  }
+ }
  btn.disabled=true;
  try{await save()}catch(e){Object.assign(db,before);show(e.message,true);return}finally{btn.disabled=false}
  invalidate();showDayHours();if(restChanged)renderReview();
- show(restChanged?'Masa disimpan. Semak semula kekosongan kerana waktu rehat berubah.':'Masa disimpan. Pengesahan waktu rehat dikekalkan.');
+ show(restChanged?'Masa disimpan. Semak semula kekosongan bagi waktu rehat yang diubah sahaja.':'Masa disimpan. Pengesahan waktu rehat dikekalkan.');
 });
 
 $('reviewGroup').onchange=renderReview;
@@ -511,7 +528,7 @@ $('groupsUpload').onchange=readGroupFile;
 if($('readGroupFile'))$('readGroupFile').onclick=readGroupFile;
 $('activateTT').onclick=safe(async()=>{let btn=$('activateTT');btn.disabled=true;btn.textContent='Sedang mengaktifkan…';try{await activateTT();$('timetableUploadStatus').className='notice good';$('timetableUploadStatus').textContent='Versi aktif: '+db.version+'. Janaan seterusnya menggunakan jadual ini.';}catch(error){$('timetableUploadStatus').className='notice bad';$('timetableUploadStatus').textContent=error.message;throw error;}finally{btn.textContent='Aktifkan versi baharu';renderPending();}});
 $('backup').onclick=safe(()=>download(new Blob([JSON.stringify(db,null,2)],{type:'application/json'}),'Sandaran_Jadual_BARSA_'+new Date().toISOString().slice(0,10)+'.json'));
-$('restore').onchange=safe(async e=>{let f=e.target.files[0];if(!f)return;let v=JSON.parse(await f.text());if(v.schema!==1||!v.groups||!v.quotas||!v.times||!Array.isArray(v.history)||!v.availability||!v.timetables||!Array.isArray(v.submissions)||!roles.every(r=>Number.isInteger(v.quotas[r.id])&&v.quotas[r.id]>=0&&v.quotas[r.id]<=50)||!Object.values(v.groups).every(ns=>Array.isArray(ns)&&ns.every(n=>typeof n==='string'))||!['normal','friday'].every(t=>Object.keys(DEFAULT_TIMES[t]).every(p=>Array.isArray(v.times[t]?.[p])&&v.times[t][p].length===2&&v.times[t][p].every(x=>/^\d\d:\d\d$/.test(x)))))throw Error('Fail sandaran tidak sah.');if(!confirm('Pulihkan sandaran ini? Data semasa pelayar akan digantikan. Eksport sandaran semasa dahulu jika perlu.'))return;v.history=db.history;v.submissions=db.submissions;db=v;await save();invalidate();init();auditCapacity();say('Tetapan sandaran dipulihkan. Sejarah bersama Google Sheets dikekalkan.');e.target.value=''});
+$('restore').onchange=safe(async e=>{let f=e.target.files[0];if(!f)return;let v=JSON.parse(await f.text());if(v.schema!==1||!v.groups||!v.quotas||!v.times||!Array.isArray(v.history)||!v.availability||!v.timetables||!Array.isArray(v.submissions)||!roles.every(r=>Number.isInteger(v.quotas[r.id])&&v.quotas[r.id]>=0&&v.quotas[r.id]<=50)||!Object.values(v.groups).every(ns=>Array.isArray(ns)&&ns.every(n=>typeof n==='string'))||!(v.times.wedThu===undefined?['normal','friday']:['normal','wedThu','friday']).every(t=>Object.keys(DEFAULT_TIMES[t]||DEFAULT_TIMES.normal).every(p=>Array.isArray(v.times[t]?.[p])&&v.times[t][p].length===2&&v.times[t][p].every(x=>/^\d\d:\d\d$/.test(x)))))throw Error('Fail sandaran tidak sah.');if(!confirm('Pulihkan sandaran ini? Data semasa pelayar akan digantikan. Eksport sandaran semasa dahulu jika perlu.'))return;v.history=db.history;v.submissions=db.submissions;db=v;await save();invalidate();init();auditCapacity();say('Tetapan sandaran dipulihkan. Sejarah bersama Google Sheets dikekalkan.');e.target.value=''});
 $('history').onclick=e=>{let id=e.target.dataset.open;if(!id)return;current=clone(db.history.find(h=>h.id===id));$('group').value=current.group;$('date').value=current.date;refreshMembers();current=clone(db.history.find(h=>h.id===id));showDayHours();$('chief').value=current.chief;renderResult()};
 for(let b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
  const tab=b.dataset.tab;
