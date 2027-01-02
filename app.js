@@ -43,7 +43,7 @@ function decodeResponse(raw){
 function rpc(method,...args){return window.BarsaBridge.call(method,args).then(decodeResponse);}
 function checkedStateResponse(x){if(!x||typeof x!=='object'||!x.state||!x.state.groups||!x.state.timetables||!Array.isArray(x.state.history)||!Array.isArray(x.state.submissions)||!Number.isInteger(x.revision))throw Error('Data konfigurasi pelayan tidak lengkap. Kemas kini Code.gs dan Index.html serta deployment, kemudian log masuk semula.');return x;}
 function cloudStatus(text,bad=false){$('cloudStatus').textContent=text;$('cloudStatus').style.color=bad?'#b44030':'#24745b';}
-async function refreshCloud(){await saveChain;if(saveFailed)throw Error('Simpanan terdahulu gagal. Muat semula halaman dan log masuk semula.');let x=checkedStateResponse(await rpc('loadState',authToken));db=x.state;serverRevision=x.revision;db.aliases??={};return x;}
+async function refreshCloud(){await saveChain;if(saveFailed)throw Error('Simpanan terdahulu gagal. Muat semula halaman dan log masuk semula.');let x=checkedStateResponse(await rpc('loadState',authToken));readReceipts(x);db=x.state;serverRevision=x.revision;db.aliases??={};return x;}
 db.aliases??={};
 if(db.templateRevision!==2){db.quotas=Object.fromEntries(roles.map(r=>[r.id,r.count]));db.templateRevision=2;db.availability={};}
 const canonical=n=>norm(n).replace(/MOHAMMAD|MOHAMAD|MUHAMAD|MUHAMMAD|MOHD|MUHD/g,'MUHAMMAD').replace(/^NOOR/,'NUR');
@@ -139,8 +139,63 @@ function renderReview(){if(!$('reviewTable'))return;let a=db.groups[$('reviewGro
 }
 function renderPending(){let p=db.pending;$('pending').hidden=false;$('activateTT').disabled=!p;$('pendingText').textContent=p?`${p.name} · ${Object.keys(p.data).length} jadual guru dikenal pasti. Tekan Aktifkan versi baharu untuk menggantikan jadual lama. Kekosongan rehat akan dikira semula; sejarah giliran dikekalkan.`:'Belum ada fail baharu untuk diaktifkan. Pilih fail jadual waktu di atas dan tunggu sehingga bacaan serta simpanan selesai.';}
 function summary(){let rows=Object.keys(db.groups).length;$('statGroups').textContent=rows;}
-function renderHistory(){summary();$('history').innerHTML=db.history.length?db.history.slice().sort((a,b)=>b.date.localeCompare(a.date)).slice(0,30).map(h=>`<div class="history-row"><div><strong>${esc(h.date)}</strong><br><small>Kumpulan ${esc(h.group)} · ${esc(h.chief)}</small></div><button class="ghost" data-open="${esc(h.id)}">Buka</button></div>`).join(''):'<p class="muted">Belum ada jadual disahkan. Selepas jadual pertama disahkan, giliran minggu seterusnya akan dibandingkan secara automatik.</p>'}
-function renderSubmissions(){$('submissions').innerHTML=db.submissions.length?db.submissions.slice().reverse().map(s=>`<p><strong>${esc(s.date)} · Kumpulan ${esc(s.group)}</strong><br><small>${esc(s.chief)} · ${esc(new Date(s.sent).toLocaleString('ms-MY'))}</small></p>`).join(''):'<p class="muted">Tiada rekod hantar pada pelayar ini.</p>'}
+function renderHistory(){
+ summary();
+ const rows=db.history.slice().sort((a,b)=>String(b.saved||'').localeCompare(String(a.saved||''))||b.date.localeCompare(a.date));
+ const items=rows.map(h=>'<div class="history-row"><div><strong>'+esc(h.date)+'</strong><br><small>Kumpulan '+esc(h.group)+' · '+esc(h.chief)+'<br>Disimpan '+esc(h.saved?new Date(h.saved).toLocaleString('ms-MY',{timeZone:'Asia/Kuala_Lumpur'}):'—')+'<br>'+esc(receiptText(h))+'</small></div><button type="button" class="ghost" data-open="'+esc(h.id)+'">Buka</button></div>').join('');
+ $('history').innerHTML=items||'<p class="muted">Belum ada jadual disahkan.</p>';
+ $('history').scrollTop=0;
+}
+
+let receipts=[],canReceive=false;
+function readReceipts(x){
+ canReceive=Array.isArray(x.state.receipts);
+ receipts=canReceive?x.state.receipts:[];
+}
+function receiptOf(h){return receipts.find(t=>t.key===String(h.group)+'|'+h.date+'|'+h.saved)}
+function myStamp(value){return new Date(value).toLocaleString('ms-MY',{timeZone:'Asia/Kuala_Lumpur'})}
+function receiptText(h){
+ const t=receiptOf(h);
+ return t?'✓ Diterima ADMIN · '+myStamp(t.at):'Menunggu pengesahan ADMIN';
+}
+function pdfFor(h){
+ return db.submissions.slice().reverse().find(p=>String(p.group)===String(h.group)&&p.chief===h.chief&&
+ (String(p.date).slice(0,10)===h.date||new Date(new Date(p.date).getTime()+28800000).toJSON()?.slice(0,10)===h.date)&&Date.parse(p.sent)>=Date.parse(h.saved));
+}
+function renderSubmissions(){
+ const panel=$('submissions');
+ if(authRole!=='admin'){panel.innerHTML='';return}
+ const rows=db.history.slice().sort((a,b)=>Number(!!receiptOf(a))-Number(!!receiptOf(b))||String(b.saved).localeCompare(String(a.saved)));
+ const pending=rows.filter(h=>!receiptOf(h)).length;
+ panel.innerHTML='<p><b>'+pending+' menunggu pengesahan · '+(rows.length-pending)+' diterima</b></p>'+
+ (!canReceive?'<p class="notice info">Untuk menerima jadual, kemas kini Code.gs dan Bridge.html versi 24 dan terbitkan versi baharu.</p>':'')+
+ rows.map(h=>{
+  const pdf=pdfFor(h),done=receiptOf(h);
+  const link=pdf&&/^https:\/\/drive\.google\.com\//.test(pdf.pdfUrl)?'<a target="_blank" rel="noopener" href="'+esc(pdf.pdfUrl)+'">Buka PDF</a>':pdf?'PDF dihantar':'Tiada PDF untuk versi ini';
+  const detail=roles.map(r=>'<p><b>'+esc(r.label)+' · '+esc(getTime(h,r.phase))+'</b><br>'+esc((h.assign?.[r.id]||[]).join(', ')||'Tiada petugas')+'</p>').join('');
+  return '<article style="border-top:1px solid #cbdedb;padding:14px 0"><b>'+esc(h.date)+' · Kumpulan '+esc(h.group)+'</b><br>'+esc(h.chief)+'<br><small>Disimpan '+esc(myStamp(h.saved))+' · '+link+'</small><p class="notice '+(done?'good':'info')+'">'+esc(receiptText(h))+'</p><details><summary>Semak jadual</summary>'+detail+'</details>'+
+  (done?'':'<button type="button" class="primary" style="margin-top:10px" data-accept="'+esc(h.id)+'" data-version="'+esc(h.saved)+'" '+(canReceive?'':'disabled')+'>Sah dan Terima</button>')+'</article>';
+ }).join('')+'<details><summary>Sejarah penghantaran PDF ('+db.submissions.length+')</summary>'+db.submissions.slice().reverse().map(p=>'<p>Kumpulan '+esc(p.group)+' · '+esc(p.chief)+'<br>'+esc(myStamp(p.sent))+'</p>').join('')+'</details>';
+}
+$('submissions').onclick=async e=>{
+ const b=e.target.closest('[data-accept]');
+ if(!b||b.disabled||authRole!=='admin'||!canReceive)return;
+ const token=authToken,h=db.history.find(x=>x.id===b.dataset.accept&&x.saved===b.dataset.version);
+ if(!h||!window.confirm('Sah dan terima jadual '+h.date+' untuk Kumpulan '+h.group+' di bawah ketua '+h.chief+'?'))return;
+ const status=$('acceptStatus')||$('notice');
+ b.disabled=true;b.textContent='Mengesahkan…';status.hidden=false;status.className='notice info';status.textContent='Menyimpan penerimaan…';
+ try{
+  await rpc('acceptSchedule',token,h.id,h.saved);
+  const x=checkedStateResponse(await rpc('loadState',token));
+  if(token!==authToken)return;
+  readReceipts(x);db.history=x.state.history;db.submissions=x.state.submissions;
+  renderHistory();renderSubmissions();window.BarsaReports?.renderHome();
+  if(!receiptOf(h)||!db.history.some(v=>v.id===h.id&&v.saved===h.saved))throw Error('Versi ini belum dapat disahkan. Semak rekod terkini.');
+  status.className='notice good';status.textContent='✓ Jadual '+h.date+' · Kumpulan '+h.group+' diterima oleh ADMIN.';
+ }catch(err){if(token===authToken){status.className='notice bad';status.textContent=err.message;b.disabled=false;b.textContent='Sah dan Terima'}}
+ if(token===authToken)status.scrollIntoView({block:'nearest'});
+};
+
 const FLEX_LOCATIONS=['gelanggang','r1dewan','r2kantin','r2gelanggang','pintua'];
 function groupQuotas(group){return generationValue('groupQuotas:'+JSON.stringify([group]),()=>groupQuotasUncached(group));}
 function groupQuotasUncached(group){let q=clone(db.quotas);if((db.groups[group]||[]).length===13){q.gelanggang+=1;q.pintua+=1;}for(let r of roles){if(FLEX_LOCATIONS.includes(r.id)&&q[r.id]>5)q[r.id]=5;}return q;}
@@ -278,19 +333,64 @@ function getTime(c,phase){
  if(idx>=0&&validHours(c.dutyHours))return (idx%2?'Balik ':'Datang ')+clock(c.dutyHours[idx]);
  let ts=restPlan_(c.times,dayOf(c.date))[phase];return ts?ts.join(' – '):'Selepas tugasan'}
 function renderRestExempt(c){const ns=activeMembers(c.group),busy=ns.filter(n=>[1,2].every(r=>availability(n,dayOf(c.date),r)==='busy')),unknown=ns.filter(n=>[1,2].some(r=>availability(n,dayOf(c.date),r)==='?'));$('restExempt').innerHTML=(busy.length?'<strong>Dikecualikan daripada tugas rehat (mengajar kedua-dua waktu):</strong><br>'+busy.map(esc).join('<br>'):'Tiada guru yang mengajar pada kedua-dua waktu rehat.')+(unknown.length?'<br><strong>Jadual belum dikenal pasti — semak padanan nama:</strong><br>'+unknown.map(esc).join('<br>'):'');}
-function renderResult(){adaptRestQuotas(current);renderRestExempt(current);let opened=[...document.querySelectorAll('#scheduleBody details[open]')].map(x=>x.dataset.details);let c=current;const summaryBox=$('resultHours');if(summaryBox){summaryBox.innerHTML=hoursSummary(c.dutyHours);summaryBox.hidden=!validHours(c.dutyHours)}let leave=c.longLeaveNames||leaveNames(c.group);$('longLeaveNote').hidden=!leave.length;$('longLeaveNote').textContent='CUTI PANJANG: '+leave.join('; ');$('result').hidden=false;let old=lastSchedule(c.date,c.group);$('resultMeta').textContent=`${dayOf(c.date)}, ${c.date} • Kumpulan ${c.group} • Ketua: ${c.chief}`;$('rotationInfo').textContent=c.editedByLeader?'Disunting oleh ketua. Bilangan petugas dan jantina tidak menyekat penghantaran. Hanya guru yang lapang boleh bertugas semasa rehat.':c.mode==='manual'?'Mod manual. Pilih guru yang lapang untuk tugas rehat. Satu tugas rehat sahaja bagi setiap guru.':old?'Giliran dibandingkan dengan jadual '+old.date+' (hari yang sama pada minggu bertugas terdahulu).':'Tiada sejarah hari ini untuk perbandingan. Sahkan jadual supaya giliran akan datang dapat dikawal.';
+function renderResult(){if($('confirmationMessage'))$('confirmationMessage').hidden=true;adaptRestQuotas(current);renderRestExempt(current);let opened=[...document.querySelectorAll('#scheduleBody details[open]')].map(x=>x.dataset.details);let c=current;const summaryBox=$('resultHours');if(summaryBox){summaryBox.innerHTML=hoursSummary(c.dutyHours);summaryBox.hidden=!validHours(c.dutyHours)}let leave=c.longLeaveNames||leaveNames(c.group);$('longLeaveNote').hidden=!leave.length;$('longLeaveNote').textContent='CUTI PANJANG: '+leave.join('; ');$('result').hidden=false;let old=lastSchedule(c.date,c.group);$('resultMeta').textContent=`${dayOf(c.date)}, ${c.date} • Kumpulan ${c.group} • Ketua: ${c.chief}`;$('rotationInfo').textContent=c.editedByLeader?'Disunting oleh ketua. Bilangan petugas dan jantina tidak menyekat penghantaran. Hanya guru yang lapang boleh bertugas semasa rehat.':c.mode==='manual'?'Mod manual. Pilih guru yang lapang untuk tugas rehat. Satu tugas rehat sahaja bagi setiap guru.':old?'Giliran dibandingkan dengan jadual '+old.date+' (hari yang sama pada minggu bertugas terdahulu).':'Tiada sejarah hari ini untuk perbandingan. Sahkan jadual supaya giliran akan datang dapat dikawal.';
  $('scheduleBody').innerHTML=roles.map(r=>`<tr><td><span class="phase">${r.phase}</span><br><small>${getTime(c,r.phase)}</small></td><td><b>${r.label}</b><br><small>Diisi ${c.assign[r.id].length} guru · ${c.editedByLeader?'suntingan ketua':c.mode==='manual'?'mod manual':(r.id==='r1dewan'?'minimum '+db.quotas.r1dewan+' · ':'')+'maksimum '+roleCapacity(c,r.id)}</small></td><td><div class="assigned">${c.assign[r.id].length?c.assign[r.id].map(n=>`<div>${esc(numberedTeacher(c,n,r.phase))}</div>`).join(''):'<span class="muted">Belum diisi / tidak diaktifkan</span>'}</div><details data-details="${r.id}" ${opened.includes(r.id)?'open':''}><summary>Pilih / ubah guru</summary>${r.phase.startsWith('Rehat')?'<small>'+activeMembers(c.group).filter(n=>restAllowed(c,r,n)).length+' guru lapang sepanjang '+r.phase+'</small>':''}<div class="checks">${candidatesForRole(c,r).map(n=>`<label><input type="checkbox" data-pick="${r.id}" value="${esc(n)}" ${c.assign[r.id].includes(n)?'checked':''}>${esc(numberedTeacher(c,n,r.phase))}${pickNote(c,r,n)}</label>`).join('')}</div></details></td><td class="desc">${r.desc}</td></tr>`).join('');renderValidation();
 }
 function coverageWarnings(c){if(c.editedByLeader)return editedWarnings(c);if(c.mode==='manual')return [];let target=groupQuotas(c.group);return roles.filter(r=>FLEX_LOCATIONS.includes(r.id)&&r.id!=='r1dewan'&&c.assign[r.id].length<target[r.id]).map(r=>r.label+' ('+r.phase+'): '+c.assign[r.id].length+'/'+target[r.id]+' guru — diterima dengan kekurangan petugas.');}
-function renderValidation(){adaptRestQuotas(current);let err=validate(current),warnings=coverageWarnings(current);$('issues').className='notice '+(err.length?'bad':warnings.length?'info':'good');$('issues').innerHTML=(err.length?'<strong>Konflik perlu diselesaikan</strong><ul>'+err.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':'✓ Jadual boleh disahkan dan dihantar.')+(warnings.length?'<br><strong>Makluman untuk semakan ketua · Penghantaran dibenarkan</strong><ul>'+warnings.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':'');for(let id of ['confirm','pdf','send'])$(id).disabled=!!err.length;}
-async function confirmSchedule(){if(!current)throw Error('Jana jadual dahulu.');let errors=validate(current);if(errors.length)throw Error(errors[0]);await saveChain;if(saveFailed)throw Error('Tetapan belum berjaya disimpan. Muat semula halaman.');cloudStatus('Menyimpan jadual…');let r=await rpc('confirmSchedule',authToken,clone(current),serverRevision);current=r.schedule;db.history=r.history;renderHistory();window.BarsaReports?.renderHome();cloudStatus('✓ Jadual disimpan dalam Google Sheets');say('Jadual disahkan dan sejarah giliran tersedia pada semua peranti.');}
+function renderValidation(){adaptRestQuotas(current);let err=validate(current),warnings=coverageWarnings(current);$('issues').className='notice '+(err.length?'bad':warnings.length?'info':'good');$('issues').innerHTML=(err.length?'<strong>Konflik perlu diselesaikan</strong><ul>'+err.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':'✓ Jadual boleh disahkan dan dihantar.')+(warnings.length?'<br><strong>Makluman untuk semakan ketua · Penghantaran dibenarkan</strong><ul>'+warnings.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>':'');for(let id of ['confirm','pdf','send'])$(id).disabled=!!err.length||confirming;}
+let confirming=false;
+function confirmationMessage(msg,kind){
+ const el=$('confirmationMessage')||$('notice');
+ el.className='notice no-print '+kind;el.textContent=msg;el.hidden=false;
+ cloudStatus(msg,kind==='bad');say(msg,kind==='bad');
+}
+function matchesDuty(h,s){
+ return h&&h.date===s.date&&String(h.group)===String(s.group)&&h.chief===s.chief&&
+  roles.every(r=>JSON.stringify(h.assign?.[r.id])===JSON.stringify(s.assign?.[r.id]));
+}
+async function confirmSchedule(){
+ if(confirming)return;
+ const token=authToken,btn=$('confirm'),label=btn.textContent;
+ let accepted=false;
+ try{
+  if(!current)throw Error('Jana jadual dahulu.');
+  const errors=validate(current);if(errors.length)throw Error(errors[0]);
+  const source=current,data=clone(source);
+  confirming=true;btn.disabled=true;$('send').disabled=true;
+  btn.textContent='Menyimpan…';
+  confirmationMessage('Menyimpan giliran '+data.date+' · Kumpulan '+data.group+'…','info');
+  await saveChain;
+  if(saveFailed||token!==authToken||source!==current||!matchesDuty(current,data))throw Error('Sesi atau jadual berubah. Semak semula sebelum menyimpan.');
+  const r=await rpc('confirmSchedule',token,data,serverRevision);
+  accepted=true;
+  if(token!==authToken)return;
+  btn.textContent='Menyemak rekod…';
+  const x=checkedStateResponse(await rpc('loadState',token));
+  if(token!==authToken)return;
+  const found=x.state.history.find(h=>matchesDuty(h,data)&&h.saved&&h.saved===r.schedule?.saved);
+  readReceipts(x);db.history=x.state.history;db.submissions=x.state.submissions;renderHistory();
+  if(authRole==='admin')renderSubmissions();
+  if(found){$('homeMonth').value=data.date.slice(0,7);$('homeStatus').value='';}
+  window.BarsaReports?.renderHome();
+  if(!found)throw Error('Rekod sepadan tidak ditemui dalam tab JADUAL. Semak Sejarah jadual disahkan sebelum mencuba lagi.');
+  const same=current===source&&matchesDuty(current,data);
+  if(same)current=clone(found);
+  confirmationMessage('✓ Disahkan dalam Google Sheets · '+found.date+' · Kumpulan '+found.group+' · '+found.chief+'. '+(same?'Lihat Sejarah jadual disahkan. Untuk menghantar PDF, tekan Hantar kepada ADMIN.':'Suntingan selepas butang ditekan belum disimpan.'),'good');
+ }catch(e){
+  if(token===authToken)confirmationMessage((accepted?'Simpanan belum dapat disahkan. ':'')+(e.message||String(e)),'bad');
+ }finally{
+  confirming=false;btn.textContent=label;
+  if(current)renderValidation();
+ }
+}
+
 function download(blob,name){let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
 function pdfBlob(){if(!current||validate(current).length)throw Error('Selesaikan semua isu sebelum muat turun PDF.');if(!window.jspdf)throw Error('Modul PDF tidak dapat dimuatkan. Gunakan butang Cetak / Simpan PDF.');let c=current,doc=new jspdf.jsPDF({unit:'mm',format:'a4',compress:true}),y=16,page=1;const width=[29,39,66,48],left=14;
  function header(){if(SCHOOL_LOGO)doc.addImage(SCHOOL_LOGO,'PNG',14,y-4,20,18);doc.setTextColor(16,53,65);doc.setFont('helvetica','bold');doc.setFontSize(13);doc.text('SK BANDAR SERI ALAM',39,y);y+=7;doc.setFontSize(11);doc.setFontSize(10);doc.text('JADUAL BERTUGAS HARIAN SESI PETANG',39,y);y+=10;doc.setFont('helvetica','normal');doc.setFontSize(9);let head=[`${dayOf(c.date)} | ${c.date} | KUMPULAN ${c.group}`,`Ketua: ${c.chief}`,`Jadual waktu: ${c.version}`];if(c.editedByLeader)head.push('Disunting oleh ketua bertugas');if(validHours(c.dutyHours))hourLabels.forEach((label,i)=>head.push(label+'   |   Datang '+clock(c.dutyHours[i*2])+'   |   Balik '+clock(c.dutyHours[i*2+1])));
  head.forEach(t=>{const rows=doc.splitTextToSize(t,182);doc.text(rows,14,y);y+=5*rows.length});let leave=c.longLeaveNames||leaveNames(c.group);if(leave.length){let lines=doc.splitTextToSize('CUTI PANJANG: '+leave.join('; '),182);doc.text(lines,14,y);y+=lines.length*5;}y+=2;doc.setFillColor(16,74,84);doc.rect(14,y,182,9,'F');doc.setTextColor(255);let x=14;['MASA','LOKASI','GURU BERTUGAS','DESKRIPSI'].forEach((t,i)=>{doc.text(t,x+2,y+6);x+=width[i]});y+=9;doc.setTextColor(25)}
  function footer(){doc.setFontSize(8);doc.setTextColor(100);doc.text('Dijana melalui Jadual Bertugas BARSA | Halaman '+page,14,288)}
  header();roles.forEach(r=>{let names=c.assign[r.id].length?c.assign[r.id].map(n=>numberedTeacher(c,n,r.phase)).join('\n'):'-',cols=[r.phase+'\n'+getTime(c,r.phase).replace(' – ',' - '),r.label+'\nPetugas '+c.assign[r.id].length+(c.editedByLeader?' (Suntingan)':c.mode==='manual'?' (Manual)':'/'+roleCapacity(c,r.id)),names,r.desc];doc.setFontSize(8);let lines=cols.map((t,i)=>doc.splitTextToSize(t,width[i]-4));let h=Math.max(...lines.map(x=>x.length))*3.8+6;if(y+h>278){footer();doc.addPage();page++;y=16;header();doc.setFontSize(8)}let x=left;lines.forEach((ls,i)=>{doc.setDrawColor(210);doc.rect(x,y,width[i],h);doc.text(ls,x+2,y+5);x+=width[i]});y+=h;});footer();return doc.output('blob')}
-async function send(){await logoReady;if(!current)throw Error('Jana jadual dahulu.');let errors=validate(current);if(errors.length)throw Error(errors[0]);await saveChain;if(saveFailed)throw Error('Tetapan belum disimpan. Muat semula halaman.');$('send').disabled=true;try{cloudStatus('Menghantar jadual dan PDF kepada ADMIN…');let blob=pdfBlob();let base64=await new Promise((resolve,reject)=>{let r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=()=>reject(Error('PDF gagal dibaca.'));r.readAsDataURL(blob)});let r=await rpc('submitSchedule',authToken,clone(current),serverRevision,base64);db.history=r.history;current.saved=new Date().toISOString();renderHistory();let x=checkedStateResponse(await rpc('loadState',authToken));db.submissions=x.state.submissions;renderSubmissions();window.BarsaReports?.renderHome();cloudStatus('✓ Jadual dan PDF diterima ADMIN');say(r.message);}finally{renderValidation();}}
+async function send(){await logoReady;if(!current)throw Error('Jana jadual dahulu.');let errors=validate(current);if(errors.length)throw Error(errors[0]);await saveChain;if(saveFailed)throw Error('Tetapan belum disimpan. Muat semula halaman.');$('send').disabled=true;try{cloudStatus('Menghantar jadual dan PDF kepada ADMIN…');let blob=pdfBlob();let base64=await new Promise((resolve,reject)=>{let r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=()=>reject(Error('PDF gagal dibaca.'));r.readAsDataURL(blob)});let r=await rpc('submitSchedule',authToken,clone(current),serverRevision,base64);db.history=r.history;current.saved=new Date().toISOString();renderHistory();let x=checkedStateResponse(await rpc('loadState',authToken));readReceipts(x);db.submissions=x.state.submissions;renderHistory();renderSubmissions();window.BarsaReports?.renderHome();confirmationMessage('✓ '+r.message,'good');}finally{renderValidation();}}
 function gridEdges(paths,height){
  const stack=[],out=[];let m=[1,0,0,1,0,0];
  for(const [op,args] of paths){
@@ -611,7 +711,7 @@ for(let b of document.querySelectorAll('[data-tab]'))b.onclick=()=>{
 let today=new Date();while(today.getDay()===0||today.getDay()===6)today.setDate(today.getDate()+1);let offset=today.getTimezoneOffset();$('date').value=new Date(today.getTime()-offset*60000).toISOString().slice(0,10);/* Data dimuat selepas log masuk. */
 window.BARSA={roles,validate,solvePhase,sex,weekOf,dayOf,generate,get db(){return db},get current(){return current},inference};
 
-$('loginBtn').onclick=async()=>{if(!window.BarsaBridge.isReady)window.BarsaBridge.connectPopup();let btn=$('loginBtn');btn.disabled=true;$('loginError').textContent='';try{let r=await rpc('login',$('loginRole').value,$('loginCode').value);saveFailed=false;const stateResult=checkedStateResponse(await rpc('loadState',r.token));db=stateResult.state;db.aliases??={};serverRevision=stateResult.revision;authToken=r.token;authRole=r.role;init();auditCapacity();$('loginPane').hidden=true;$('appMain').hidden=false;$('loginCode').value='';document.querySelector('[data-tab="admin"]').hidden=authRole!=='admin';$('logoutBtn').hidden=false;document.querySelector('[data-tab="'+authRole+'"]').click();window.BarsaReports?.refresh();cloudStatus('✓ Bersambung ke Google Sheets');}catch(e){$('loginError').textContent=e.message;}finally{btn.disabled=false;}};
+$('loginBtn').onclick=async()=>{if(!window.BarsaBridge.isReady)window.BarsaBridge.connectPopup();let btn=$('loginBtn');btn.disabled=true;$('loginError').textContent='';try{let r=await rpc('login',$('loginRole').value,$('loginCode').value);saveFailed=false;const stateResult=checkedStateResponse(await rpc('loadState',r.token));readReceipts(stateResult);db=stateResult.state;db.aliases??={};serverRevision=stateResult.revision;authToken=r.token;authRole=r.role;init();auditCapacity();$('loginPane').hidden=true;$('appMain').hidden=false;$('loginCode').value='';document.querySelector('[data-tab="admin"]').hidden=authRole!=='admin';$('logoutBtn').hidden=false;document.querySelector('[data-tab="'+authRole+'"]').click();window.BarsaReports?.refresh();cloudStatus('✓ Bersambung ke Google Sheets');}catch(e){$('loginError').textContent=e.message;}finally{btn.disabled=false;}};
 $('refreshCloudBtn').onclick=safe(async()=>{if(!authToken)return window.BarsaReports.refresh();await refreshCloud();init();auditCapacity();await window.BarsaReports.refresh();say('Data terkini dimuat daripada Google Sheets. Pilih petugas kabin dan tunggu akhir semula.');});
 async function logoutUser(){
  const btn=$('logoutBtn');if(btn.disabled)return;btn.disabled=true;btn.textContent='Sedang log keluar…';const token=authToken;
@@ -619,7 +719,7 @@ async function logoutUser(){
  let timeout;try{await Promise.race([saveChain.catch(()=>{}).then(()=>rpc('logout',token)).catch(()=>{}),new Promise(resolve=>{timeout=setTimeout(resolve,2000);})]);}finally{clearTimeout(timeout);}
  }finally{
  authToken='';authRole='';current=null;serverRevision=0;saveFailed=false;saveChain=Promise.resolve();
- db.history=[];db.submissions=[];db.groups={};db.timetables={};db.availability={};db.aliases={};db.longLeave={};db.genderOverrides={};db.unwell={};
+ receipts=[];canReceive=false;$('submissions').innerHTML='';db.history=[];db.submissions=[];db.groups={};db.timetables={};db.availability={};db.aliases={};db.longLeave={};db.genderOverrides={};db.unwell={};
  $('loginCode').value='';$('loginError').textContent='';$('result').hidden=true;$('notice').hidden=true;$('appMain').hidden=true;$('loginPane').hidden=false;
  btn.disabled=false;btn.textContent='Log keluar';
  // Reload also discards callbacks from any request left pending on the old session.
