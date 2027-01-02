@@ -173,10 +173,75 @@ function pdfBlob(){if(!current||validate(current).length)throw Error('Selesaikan
  function footer(){doc.setFontSize(8);doc.setTextColor(100);doc.text('Dijana melalui Jadual Bertugas BARSA | Halaman '+page,14,288)}
  header();roles.forEach(r=>{let names=c.assign[r.id].length?c.assign[r.id].map(n=>numberedTeacher(c,n,r.phase)).join('\n'):'-',cols=[r.phase+'\n'+getTime(c,r.phase).replace(' – ',' - '),r.label+'\nPetugas '+c.assign[r.id].length+(c.mode==='manual'?' (Manual)':'/'+roleCapacity(c,r.id)),names,r.desc];doc.setFontSize(8);let lines=cols.map((t,i)=>doc.splitTextToSize(t,width[i]-4));let h=Math.max(...lines.map(x=>x.length))*3.8+6;if(y+h>278){footer();doc.addPage();page++;y=16;header();doc.setFontSize(8)}let x=left;lines.forEach((ls,i)=>{doc.setDrawColor(210);doc.rect(x,y,width[i],h);doc.text(ls,x+2,y+5);x+=width[i]});y+=h;});footer();return doc.output('blob')}
 async function send(){await logoReady;if(!current)throw Error('Jana jadual dahulu.');let errors=validate(current);if(errors.length)throw Error(errors[0]);await saveChain;if(saveFailed)throw Error('Tetapan belum disimpan. Muat semula halaman.');$('send').disabled=true;try{cloudStatus('Menghantar jadual dan PDF kepada ADMIN…');let blob=pdfBlob();let base64=await new Promise((resolve,reject)=>{let r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=()=>reject(Error('PDF gagal dibaca.'));r.readAsDataURL(blob)});let r=await rpc('submitSchedule',authToken,clone(current),serverRevision,base64);db.history=r.history;current.saved=new Date().toISOString();renderHistory();let x=checkedStateResponse(await rpc('loadState',authToken));db.submissions=x.state.submissions;renderSubmissions();window.BarsaReports?.renderHome();cloudStatus('✓ Jadual dan PDF diterima ADMIN');say(r.message);}finally{renderValidation();}}
-async function pdfPages(file){if(!window.pdfjsLib)throw Error('Modul bacaan PDF tidak tersedia. Muat semula fail HTML.');let doc=await pdfjsLib.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise;let pages=[];for(let i=1;i<=doc.numPages;i++){let p=await doc.getPage(i),v=p.getViewport({scale:1}),t=await p.getTextContent();pages.push({width:v.width,height:v.height,items:t.items.filter(x=>x.str.trim()).map(x=>({text:x.str.trim(),x:x.transform[4],y:v.height-x.transform[5],w:x.width,h:x.height}))});$('importStatus').textContent=`Membaca halaman ${i}/${doc.numPages}…`;if($('ttUpload').disabled)$('timetableUploadStatus').textContent=`Membaca jadual: halaman ${i}/${doc.numPages}…`}return pages}
+function gridEdges(paths,height){
+ const stack=[],out=[];let m=[1,0,0,1,0,0];
+ for(const [op,args] of paths){
+  if(op==='save')stack.push(m);
+  else if(op==='restore')m=stack.pop()||m;
+  else if(op==='transform'){
+   const [a,b,c,d,e,f]=m,[u,v,w,z,x,y]=args;
+   m=[a*u+c*v,b*u+d*v,a*w+c*z,b*w+d*z,a*x+c*y+e,b*x+d*y+f];
+  }else if(op==='constructPath'&&args[2]){
+   const [l,r,t,b]=args[2], [a,k,h,d,x,y]=m;
+   if(l===r&&Math.abs(d*(b-t))>24&&!h&&!k){
+    let top=height-y-d*t,bot=height-y-d*b;
+    out.push([x+a*l,Math.min(top,bot),Math.max(top,bot)]);
+   }
+  }
+ }
+ return out;
+}
+function parseTwelve(p){
+ const scale=841.92/p.width;
+ const items=p.items.map(i=>({...i,x:i.x*scale,y:i.y*scale,w:i.w*scale}));
+ const days=DAYS.map(d=>items.find(i=>i.x<97&&i.text.toUpperCase()===d));
+ if(days.some(d=>!d))return null;
+ const re=/^(\d{1,2}):(\d\d)\s*[-–]\s*(\d{1,2}):(\d\d)$/;
+ const times=items.filter(i=>i.y<days[0].y-20&&i.y>days[0].y-45&&re.test(i.text)).sort((a,b)=>a.x-b.x);
+ if(times.length!==12)return null;
+ const name=clean(lineText(items.filter(i=>i.x>440&&i.y>times[0].y-62&&i.y<times[0].y-22)));
+ if(!name||!/[A-Z]/i.test(name))throw Error('Nama guru tidak dikenal pasti.');
+ const minute=(h,m)=>(+h<11?+h+12:+h)*60+(+m);
+ function interval(str){
+  const [,h,m,k,n]=str.match(re),a=minute(h,m),b=minute(k,n);
+  if(b<=a||b>1440)throw Error('Julat masa tidak sah.');
+  return [a,b];
+ }
+ const headers=times.map(t=>interval(t.text)),busy={};
+ const edges=p.edges.map(row=>row.map(x=>x*scale));
+ const left=98,step=726.6/12;
+ days.forEach((day,di)=>{
+  const row=edges.filter(([x,t,b])=>x>left+5&&x<828&&t<day.y&&b>day.y&&b-t<65);
+  const end=row.find(([x])=>Math.abs(x-824.6)<2);
+  if(!end||row.length<4)throw Error('Garisan jadual tidak dapat dikenal pasti.');
+  const borders=[...new Set(row.map(([x])=>Math.round((x-left)/step)))].sort((a,b)=>a-b);
+  let start=0;const slots=[];
+  for(const stop of borders){
+   const cell=items.filter(i=>i.y>end[1]+1&&i.y<end[2]&&i.x>=left+step*start-0.7&&i.x<left+step*stop-0.7);
+   if(cell.length&&!cell.some(i=>/SOLAT/i.test(i.text))){
+    const labels=cell.filter(i=>re.test(i.text));
+    if(labels.length)slots.push(...labels.map(i=>interval(i.text)));
+    else {
+     if(di===4)throw Error('Waktu Jumaat tiada dalam petak.');
+     slots.push([headers[start][0],headers[stop-1][1]]);
+    }
+   }
+   start=stop;
+  }
+  busy[DAYS[di]]=slots;
+ });
+ return {name,busy};
+}
+
+async function pdfPages(file,readGrid=false){if(!window.pdfjsLib)throw Error('Modul bacaan PDF tidak tersedia. Muat semula fail HTML.');let doc=await pdfjsLib.getDocument({data:new Uint8Array(await file.arrayBuffer())}).promise;let pages=[];for(let i=1;i<=doc.numPages;i++){let p=await doc.getPage(i),v=p.getViewport({scale:1}),t=await p.getTextContent();let edges=[];
+ if(readGrid&&t.items.filter(i=>/^\d{1,2}:\d\d\s*[-–]/.test(i.str.trim())).length>=12){
+  const op=await p.getOperatorList(),names=Object.fromEntries(Object.entries(pdfjsLib.OPS).map(([k,v])=>[v,k]));
+  edges=gridEdges(op.fnArray.map((key,j)=>[names[key],op.argsArray[j]]),v.height);
+ }
+ pages.push({width:v.width,height:v.height,edges,items:t.items.filter(x=>x.str.trim()).map(x=>({text:x.str.trim(),x:x.transform[4],y:v.height-x.transform[5],w:x.width,h:x.height}))});$('importStatus').textContent=`Membaca halaman ${i}/${doc.numPages}…`;if($('ttUpload').disabled)$('timetableUploadStatus').textContent=`Membaca jadual: halaman ${i}/${doc.numPages}…`}return pages}
 function lineText(items){return items.sort((a,b)=>a.x-b.x).map(x=>x.text).join(' ').replace(/\s+/g,' ').trim()}
 function lines(items){let rows=[];items.slice().sort((a,b)=>a.y-b.y||a.x-b.x).forEach(it=>{let r=rows.find(r=>Math.abs(r.y-it.y)<3);if(!r){r={y:it.y,items:[]};rows.push(r)}r.items.push(it)});return rows.sort((a,b)=>a.y-b.y).map(r=>({...r,text:lineText(r.items)}))}
-async function uploadGroups(file){let gs={};if(file.name.endsWith('.json')){let j=JSON.parse(await file.text());gs=j.groups||j}else if(file.name.endsWith('.pdf')){let pages=await pdfPages(file);for(let p of pages){let all=lines(p.items),headers=[];for(let row of all){let s=row.text;if(/KUMPULAN\s+\d/.test(s)){// headings can share a row: split by each KUMPULAN token
+async function uploadGroups(file){let gs={};if(file.name.toLowerCase().endsWith('.json')){let j=JSON.parse(await file.text());gs=j.groups||j}else if(file.name.toLowerCase().endsWith('.pdf')){let pages=await pdfPages(file);for(let p of pages){let all=lines(p.items),headers=[];for(let row of all){let s=row.text;if(/KUMPULAN\s+\d/.test(s)){// headings can share a row: split by each KUMPULAN token
  let sorted=row.items.sort((a,b)=>a.x-b.x);for(let i=0;i<sorted.length;i++){let it=sorted[i],m=it.text.match(/KUMPULAN\s*(\d+)/);if(m)headers.push({g:m[1],x:it.x,y:row.y});else if(it.text==='KUMPULAN'){let num=sorted[i+1]?.text.match(/^\d+/);if(num)headers.push({g:num[0],x:it.x,y:row.y})}}
  }}
  for(let head of headers){gs[head.g]??=[];let peers=headers.filter(h=>Math.abs(h.y-head.y)<8).sort((a,b)=>a.x-b.x),idx=peers.indexOf(head),left=idx===0?0:(peers[idx-1].x+head.x)/2,right=idx===peers.length-1?p.width:(head.x+peers[idx+1].x)/2; // midpoint of heading centres approximates columns; use fixed school layout boundary when two columns
@@ -189,8 +254,17 @@ async function uploadGroups(file){let gs={};if(file.name.endsWith('.json')){let 
  Object.entries(gs).forEach(([k,v])=>{if(!Array.isArray(v))throw Error('JSON kumpulan perlu mengandungi senarai nama.');gs[k]=[...new Set(v.map(clean).filter(Boolean))]});if(!Object.keys(gs).length||!Object.values(gs).some(v=>v.length))throw Error('Kumpulan tidak dapat dikenal pasti. Gunakan CSV: kumpulan,nama atau sunting senarai nama secara manual.');
  $('groupsPreview').value=Object.entries(gs).map(([k,ns])=>'KUMPULAN '+k+'\n'+ns.join('\n')).join('\n\n');$('groupsPreviewBox').hidden=false;$('importStatus').textContent='Semak ejaan, kumpulan dan bilangan nama, kemudian aktifkan.';
 }
-async function uploadTT(file){let tt={};if(file.name.endsWith('.json')){let j=JSON.parse(await file.text());tt=j.timetables||j;for(let [n,t] of Object.entries(tt)){if(!t.busy||!DAYS.every(d=>Array.isArray(t.busy[d])&&t.busy[d].every(v=>Array.isArray(v)&&v.length===2&&v.every(Number.isFinite)&&v[1]>v[0])))throw Error('Format jadual JSON tidak sah: nama -> busy -> hari -> [[minit mula, minit tamat]].')}}else if(file.name.endsWith('.pdf')){let pages=await pdfPages(file);for(let p of pages){let sx=p.width/841.92,sy=p.height/595.32;let its=p.items.map(i=>({...i,x:i.x/sx,y:i.y/sy,w:i.w/sx}));let names=its.filter(i=>i.x>440&&i.y>44&&i.y<74);let name=clean(lineText(names));if(!name||!/\b(BIN|BINTI|BT)\b|A\s*\/\s*[LP]/.test(name))continue;let days=DAYS.map(d=>its.find(i=>i.text===d&&i.x<100));if(days.some(x=>!x))continue;let times=lines(its.filter(i=>i.y>90&&i.y<112)).map(r=>r.text).join(' ');let ranges=[...times.matchAll(/(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})/g)].map(m=>m.slice(1).map(v=>{let[h,mi]=v.split(':').map(Number);return(h<11?h+12:h)*60+mi}));if(ranges.length!==10)continue;let busy={};DAYS.forEach((d,di)=>{let cy=days[di].y,top=di?((days[di-1].y+cy)/2):110,bottom=di<4?((cy+days[di+1].y)/2):369;let texts=its.filter(i=>i.x>=98&&i.x<824&&i.y>top&&i.y<bottom&&!/SOLAT JUMAAT/.test(i.text));let set=new Set();texts.forEach(it=>{let first=Math.max(0,Math.min(9,Math.floor((it.x-98)/72.5))),last=Math.max(first,Math.min(9,Math.floor((it.x+it.w-99)/72.5)));for(let j=first;j<=last;j++)set.add(j)});busy[d]=[...set].map(j=>d==='JUMAAT'&&j>=2?[[870,900],[900,930],[930,960],[960,980],[980,1010],[1010,1040],[1040,1070],[1070,1100]][j-2]:ranges[j])});tt[name]={busy,reviewed:false};}
- }else throw Error('Gunakan PDF bertulis aSc seperti lampiran, atau JSON jadual. PDF imbasan perlu diisi melalui semakan manual.');if(!Object.keys(tt).length)throw Error('Tiada jadual dapat dibaca. Format PDF berlainan atau PDF imbasan: gunakan semakan kekosongan manual / JSON. Jadual lama dikekalkan.');$('timetableUploadStatus').textContent='Bacaan selesai. Sedang menyimpan fail baharu ke Google…';db.pending={name:file.name,data:tt,uploaded:new Date().toLocaleString('ms-MY')};await save();renderPending();$('importStatus').textContent='Bacaan selesai. Aktifkan versi baharu selepas menyemak maklumat.';}
+async function uploadTT(file){let tt={};if(file.name.toLowerCase().endsWith('.json')){let j=JSON.parse(await file.text());tt=j.timetables||j;for(let [n,t] of Object.entries(tt)){if(!t.busy||!DAYS.every(d=>Array.isArray(t.busy[d])&&t.busy[d].every(v=>Array.isArray(v)&&v.length===2&&v.every(Number.isFinite)&&v[1]>v[0])))throw Error('Format jadual JSON tidak sah: nama -> busy -> hari -> [[minit mula, minit tamat]].')}}else if(file.name.toLowerCase().endsWith('.pdf')){let pages=await pdfPages(file,true);
+ for(const [index,p] of pages.entries()){
+  let result;
+  try{result=parseTwelve(p)}catch(e){throw Error('Halaman '+(index+1)+' — '+e.message+' Jadual lama dikekalkan.')}
+  if(result){
+   if(tt[result.name])throw Error('Nama berulang pada halaman '+(index+1)+'. Semak PDF asal.');
+   tt[result.name]={busy:result.busy,reviewed:false};continue;
+  }
+  let sx=p.width/841.92,sy=p.height/595.32;let its=p.items.map(i=>({...i,x:i.x/sx,y:i.y/sy,w:i.w/sx}));let names=its.filter(i=>i.x>440&&i.y>44&&i.y<74);let name=clean(lineText(names));if(!name||!/\b(BIN|BINTI|BT)\b|A\s*\/\s*[LP]/.test(name))continue;let days=DAYS.map(d=>its.find(i=>i.text===d&&i.x<100));if(days.some(x=>!x))continue;let times=lines(its.filter(i=>i.y>90&&i.y<112)).map(r=>r.text).join(' ');let ranges=[...times.matchAll(/(\d{1,2}:\d{2})\s*-\s*(\d{1,2}:\d{2})/g)].map(m=>m.slice(1).map(v=>{let[h,mi]=v.split(':').map(Number);return(h<11?h+12:h)*60+mi}));if(ranges.length!==10)continue;let busy={};DAYS.forEach((d,di)=>{let cy=days[di].y,top=di?((days[di-1].y+cy)/2):110,bottom=di<4?((cy+days[di+1].y)/2):369;let texts=its.filter(i=>i.x>=98&&i.x<824&&i.y>top&&i.y<bottom&&!/SOLAT JUMAAT/.test(i.text));let set=new Set();texts.forEach(it=>{let first=Math.max(0,Math.min(9,Math.floor((it.x-98)/72.5))),last=Math.max(first,Math.min(9,Math.floor((it.x+it.w-99)/72.5)));for(let j=first;j<=last;j++)set.add(j)});busy[d]=[...set].map(j=>d==='JUMAAT'&&j>=2?[[870,900],[900,930],[930,960],[960,980],[980,1010],[1010,1040],[1040,1070],[1070,1100]][j-2]:ranges[j])});tt[name]={busy,reviewed:false};}
+ if(Object.keys(tt).length!==pages.length)throw Error('Hanya '+Object.keys(tt).length+' daripada '+pages.length+' halaman dikenal pasti. Gunakan PDF aSc 10 atau 12 lajur, satu guru setiap halaman. Jadual lama dikekalkan.');
+ }else throw Error('Gunakan PDF bertulis aSc seperti lampiran, atau JSON jadual. PDF imbasan perlu diisi melalui semakan manual.');if(!Object.keys(tt).length)throw Error('Tiada jadual dapat dibaca. Format PDF berlainan atau PDF imbasan: gunakan semakan kekosongan manual / JSON. Jadual lama dikekalkan.');$('timetableUploadStatus').textContent='Bacaan selesai. Sedang menyimpan fail baharu ke Google…';const oldPending=db.pending;db.pending={name:file.name,data:tt,uploaded:new Date().toLocaleString('ms-MY')};try{await save()}catch(e){db.pending=oldPending;throw e;}renderPending();$('importStatus').textContent='Bacaan selesai. Aktifkan versi baharu selepas menyemak maklumat.';}
 async function activateTT(){let p=db.pending;if(!p)throw Error('Muat naik jadual baharu dan tunggu bacaan selesai dahulu.');db.timetables=p.data;db.aliases={};db.version=p.name;db.uploadDate=p.uploaded;db.availability={};db.pending=null;await save();invalidate();init();say('Jadual baharu aktif. Kekosongan rehat kini dikira automatik daripada jadual baharu. Sejarah giliran dikekalkan.');}
 function auditCapacity(){let a=members(),q=groupQuotas($('group').value),sum=ids=>ids.reduce((v,id)=>v+q[id],0),morning=sum(['kabin','turun','dewan','padewan','gelanggang','pagelanggang','moral']),end=sum(['balikpa','tanggakantin','pintua','tanggasurau','pintub','bas','akhir']);let text=`${a.length} ahli • Lelaki dikenal pasti ${a.filter(n=>sex(n)==='L').length} • Slot awal/hadir ${morning} • Slot balik/akhir ${end}. `;if(end>a.length)text+=`Perlu ${end-a.length} guru tambahan pada waktu balik/akhir atau ADMIN perlu meluluskan bilangan baharu. `;let gender=dayOf($('date').value)==='JUMAAT'?'P':'L';if(db.quotas.turun>a.filter(n=>sex(n)===gender&&!isUnwell(n)).length)text+=(gender==='P'?'Guru perempuan':'Guru lelaki')+' yang sihat tidak mencukupi untuk tempat turun kenderaan. ';if(a.length===13)text+=' Kumpulan 13 ahli: gelanggang +1 dan Pintu A +1. Rehat fleksibel mengikut kekosongan, kepadatan jadual dan kapasiti lokasi; maksimum satu rehat setiap guru.';$('capacity').textContent=text;}
 $('group').onchange=()=>{refreshMembers();auditCapacity()};$('date').onchange=()=>{invalidate();auditCapacity()};$('cabinChoices').onchange=invalidate;$('lateChoices').onchange=invalidate;$('reportChoices').onchange=invalidate;$('chief').onchange=invalidate;
@@ -279,3 +353,4 @@ $('logoutBtn').onclick=logoutUser;
 $('restInfoBtn').onclick=safe(showRestInfo);$('restInfoClose').onclick=()=>$('restInfoDialog').close();
 
 window.BarsaBridge.start();
+
